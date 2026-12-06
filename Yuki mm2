@@ -1,0 +1,1127 @@
+local Players = game:GetService("Players")
+local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+local SoundService = game:GetService("SoundService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+-- ==================== YUKI MM2 CONFIG ====================
+local CONFIG = {
+	EspEnabled = true,
+	AutoGrabGun = true,
+	AutoPlayBot = false,
+	ModLock = false,
+	AutoMurderShoot = true,
+	AutoKillAll = false,
+	SpeedEnabled = false,
+	SpeedValue = 23,
+	AutoAfk = true,
+}
+-- =========================================================
+
+local isMinimized = false
+local startTime = os.clock()
+local espObjects = {}
+local lockedTarget = nil
+local selectedTpPlayer = nil
+local playerListButtons = {}
+
+-- Bot & Combat State
+local strafeDir = 1
+local lastStrafeChange = 0
+local lastActionTime = 0
+local lastStuckCheck = 0
+local lastCheckPos = nil
+local stuckBoostUntil = 0
+local killAllQueue = {}
+local killAllIndex = 1
+local lastKillStepTime = 0
+
+local function getGuiParent()
+	local ok, result = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok and result then return result end
+
+	local coreOk = pcall(function()
+		local _ = CoreGui:FindFirstChildOfClass("Folder")
+	end)
+	if coreOk then return CoreGui end
+
+	return player:WaitForChild("PlayerGui")
+end
+
+local parentGui = getGuiParent()
+local oldGui = parentGui:FindFirstChild("YukiMm2Menu")
+if oldGui then oldGui:Destroy() end
+
+-- ==================== AUTO CLICK SOUND ====================
+local clickSound = Instance.new("Sound")
+clickSound.Name = "YukiMm2AutoClick"
+clickSound.SoundId = "rbxassetid://6895079853"
+clickSound.Volume = 0.7
+clickSound.PlaybackSpeed = 1.15
+clickSound.Parent = SoundService
+
+local function playAutoSound()
+	pcall(function()
+		clickSound.TimePosition = 0
+		clickSound:Play()
+	end)
+end
+
+-- ==================== CUTE YUKI MM2 MENU ====================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "YukiMm2Menu"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = parentGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "YukiMm2Card"
+mainFrame.Size = UDim2.fromOffset(262, 374)
+mainFrame.Position = UDim2.new(0.5, -131, 0.21, -155)
+mainFrame.BackgroundColor3 = Color3.fromRGB(28, 22, 38)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 16)
+local stroke = Instance.new("UIStroke", mainFrame)
+stroke.Color = Color3.fromRGB(255, 155, 205)
+stroke.Thickness = 1.8
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 36)
+header.BackgroundColor3 = Color3.fromRGB(48, 33, 62)
+header.BorderSizePixel = 0
+header.Parent = mainFrame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 16)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -76, 1, 0)
+titleLbl.Position = UDim2.fromOffset(12, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 13
+titleLbl.TextColor3 = Color3.fromRGB(255, 212, 238)
+titleLbl.Text = "❀ Yuki Mm2 ♡"
+titleLbl.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(22, 22)
+minBtn.Position = UDim2.new(1, -52, 0.5, -11)
+minBtn.BackgroundColor3 = Color3.fromRGB(255, 175, 215)
+minBtn.TextColor3 = Color3.fromRGB(35, 22, 42)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 13
+minBtn.Text = "-"
+minBtn.Parent = header
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(1, 0)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(22, 22)
+closeBtn.Position = UDim2.new(1, -26, 0.5, -11)
+closeBtn.BackgroundColor3 = Color3.fromRGB(255, 115, 150)
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 11
+closeBtn.Text = "×"
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(1, 0)
+
+-- Content Root
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, -16, 1, -42)
+body.Position = UDim2.fromOffset(8, 39)
+body.BackgroundTransparency = 1
+body.Parent = mainFrame
+
+-- Profile Card (Avatar + Nickname Top + Username Below + Ping)
+local profileCard = Instance.new("Frame")
+profileCard.Size = UDim2.new(1, 0, 0, 62)
+profileCard.BackgroundColor3 = Color3.fromRGB(40, 29, 52)
+profileCard.BorderSizePixel = 0
+profileCard.Parent = body
+Instance.new("UICorner", profileCard).CornerRadius = UDim.new(0, 12)
+
+local avatarImg = Instance.new("ImageLabel")
+avatarImg.Size = UDim2.fromOffset(44, 44)
+avatarImg.Position = UDim2.fromOffset(8, 9)
+avatarImg.BackgroundColor3 = Color3.fromRGB(58, 42, 74)
+avatarImg.BorderSizePixel = 0
+avatarImg.Parent = profileCard
+Instance.new("UICorner", avatarImg).CornerRadius = UDim.new(1, 0)
+Instance.new("UIStroke", avatarImg).Color = Color3.fromRGB(255, 165, 210)
+
+task.spawn(function()
+	local ok, thumb = pcall(function()
+		return Players:GetUserThumbnailAsync(
+			player.UserId,
+			Enum.ThumbnailType.HeadShot,
+			Enum.ThumbnailSize.Size100x100
+		)
+	end)
+	if ok and thumb and avatarImg.Parent then
+		avatarImg.Image = thumb
+	end
+end)
+
+local nicknameLbl = Instance.new("TextLabel")
+nicknameLbl.Size = UDim2.new(1, -62, 0, 17)
+nicknameLbl.Position = UDim2.fromOffset(58, 5)
+nicknameLbl.BackgroundTransparency = 1
+nicknameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nicknameLbl.Font = Enum.Font.GothamBold
+nicknameLbl.TextSize = 12
+nicknameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+nicknameLbl.TextColor3 = Color3.fromRGB(255, 225, 240)
+nicknameLbl.Text = player.DisplayName
+nicknameLbl.Parent = profileCard
+
+local usernameBelowLbl = Instance.new("TextLabel")
+usernameBelowLbl.Size = UDim2.new(1, -62, 0, 15)
+usernameBelowLbl.Position = UDim2.fromOffset(58, 22)
+usernameBelowLbl.BackgroundTransparency = 1
+usernameBelowLbl.TextXAlignment = Enum.TextXAlignment.Left
+usernameBelowLbl.Font = Enum.Font.GothamSemibold
+usernameBelowLbl.TextSize = 10
+usernameBelowLbl.TextTruncate = Enum.TextTruncate.AtEnd
+usernameBelowLbl.TextColor3 = Color3.fromRGB(225, 185, 215)
+usernameBelowLbl.Text = "@" .. player.Name
+usernameBelowLbl.Parent = profileCard
+
+local pingLbl = Instance.new("TextLabel")
+pingLbl.Size = UDim2.new(0.55, 0, 0, 15)
+pingLbl.Position = UDim2.fromOffset(58, 40)
+pingLbl.BackgroundTransparency = 1
+pingLbl.TextXAlignment = Enum.TextXAlignment.Left
+pingLbl.Font = Enum.Font.GothamSemibold
+pingLbl.TextSize = 10
+pingLbl.TextColor3 = Color3.fromRGB(165, 245, 210)
+pingLbl.Text = "Ping: ... ms"
+pingLbl.Parent = profileCard
+
+local timerLbl = Instance.new("TextLabel")
+timerLbl.Size = UDim2.new(0.45, -8, 0, 15)
+timerLbl.Position = UDim2.new(0.55, 0, 0, 40)
+timerLbl.BackgroundTransparency = 1
+timerLbl.TextXAlignment = Enum.TextXAlignment.Right
+timerLbl.Font = Enum.Font.GothamSemibold
+timerLbl.TextSize = 10
+timerLbl.TextColor3 = Color3.fromRGB(235, 195, 220)
+timerLbl.Text = "00:00:00"
+timerLbl.Parent = profileCard
+
+-- AFK Tag Bar (Active)
+local afkTagBar = Instance.new("Frame")
+afkTagBar.Size = UDim2.new(1, 0, 0, 20)
+afkTagBar.Position = UDim2.fromOffset(0, 65)
+afkTagBar.BackgroundColor3 = Color3.fromRGB(36, 26, 47)
+afkTagBar.BorderSizePixel = 0
+afkTagBar.Parent = body
+Instance.new("UICorner", afkTagBar).CornerRadius = UDim.new(0, 7)
+
+local afkTagLbl = Instance.new("TextLabel")
+afkTagLbl.Size = UDim2.new(1, -12, 1, 0)
+afkTagLbl.Position = UDim2.fromOffset(6, 0)
+afkTagLbl.BackgroundTransparency = 1
+afkTagLbl.TextXAlignment = Enum.TextXAlignment.Left
+afkTagLbl.Font = Enum.Font.GothamBold
+afkTagLbl.TextSize = 10
+afkTagLbl.TextColor3 = Color3.fromRGB(155, 245, 195)
+afkTagLbl.Text = "Active"
+afkTagLbl.Parent = afkTagBar
+
+local function refreshAfkTag()
+	if CONFIG.AutoAfk then
+		afkTagLbl.Text = "Active"
+		afkTagLbl.TextColor3 = Color3.fromRGB(155, 245, 195)
+	else
+		afkTagLbl.Text = "Paused"
+		afkTagLbl.TextColor3 = Color3.fromRGB(255, 145, 165)
+	end
+end
+refreshAfkTag()
+
+-- 2 Menu Switcher Buttons (Manu & Manu 2)
+local menuSwitchRow = Instance.new("Frame")
+menuSwitchRow.Size = UDim2.new(1, 0, 0, 25)
+menuSwitchRow.Position = UDim2.fromOffset(0, 88)
+menuSwitchRow.BackgroundTransparency = 1
+menuSwitchRow.Parent = body
+
+local manu1Btn = Instance.new("TextButton")
+manu1Btn.Size = UDim2.new(0.49, 0, 1, 0)
+manu1Btn.Position = UDim2.fromScale(0, 0)
+manu1Btn.BackgroundColor3 = Color3.fromRGB(255, 135, 190)
+manu1Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+manu1Btn.Font = Enum.Font.GothamBold
+manu1Btn.TextSize = 11
+manu1Btn.Text = "Manu"
+manu1Btn.Parent = menuSwitchRow
+Instance.new("UICorner", manu1Btn).CornerRadius = UDim.new(0, 8)
+
+local manu2Btn = Instance.new("TextButton")
+manu2Btn.Size = UDim2.new(0.49, 0, 1, 0)
+manu2Btn.Position = UDim2.new(0.51, 0, 0, 0)
+manu2Btn.BackgroundColor3 = Color3.fromRGB(42, 31, 54)
+manu2Btn.TextColor3 = Color3.fromRGB(220, 195, 215)
+manu2Btn.Font = Enum.Font.GothamBold
+manu2Btn.TextSize = 11
+manu2Btn.Text = "Manu 2"
+manu2Btn.Parent = menuSwitchRow
+Instance.new("UICorner", manu2Btn).CornerRadius = UDim.new(0, 8)
+
+-- Manu Page & Manu 2 Page
+local manu1Page = Instance.new("ScrollingFrame")
+manu1Page.Size = UDim2.new(1, 0, 1, -117)
+manu1Page.Position = UDim2.fromOffset(0, 117)
+manu1Page.BackgroundTransparency = 1
+manu1Page.ScrollBarThickness = 3
+manu1Page.CanvasSize = UDim2.fromOffset(0, 0)
+manu1Page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+manu1Page.Visible = true
+manu1Page.Parent = body
+
+local layout1 = Instance.new("UIListLayout", manu1Page)
+layout1.Padding = UDim.new(0, 5)
+layout1.SortOrder = Enum.SortOrder.LayoutOrder
+
+local manu2Page = Instance.new("ScrollingFrame")
+manu2Page.Size = UDim2.new(1, 0, 1, -117)
+manu2Page.Position = UDim2.fromOffset(0, 117)
+manu2Page.BackgroundTransparency = 1
+manu2Page.ScrollBarThickness = 3
+manu2Page.CanvasSize = UDim2.fromOffset(0, 0)
+manu2Page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+manu2Page.Visible = false
+manu2Page.Parent = body
+
+local layout2 = Instance.new("UIListLayout", manu2Page)
+layout2.Padding = UDim.new(0, 5)
+layout2.SortOrder = Enum.SortOrder.LayoutOrder
+
+local function setActiveMenu(num)
+	playAutoSound()
+	if num == 1 then
+		manu1Page.Visible = true
+		manu2Page.Visible = false
+		manu1Btn.BackgroundColor3 = Color3.fromRGB(255, 135, 190)
+		manu1Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		manu2Btn.BackgroundColor3 = Color3.fromRGB(42, 31, 54)
+		manu2Btn.TextColor3 = Color3.fromRGB(220, 195, 215)
+	else
+		manu1Page.Visible = false
+		manu2Page.Visible = true
+		manu2Btn.BackgroundColor3 = Color3.fromRGB(255, 135, 190)
+		manu2Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		manu1Btn.BackgroundColor3 = Color3.fromRGB(42, 31, 54)
+		manu1Btn.TextColor3 = Color3.fromRGB(220, 195, 215)
+	end
+end
+
+manu1Btn.MouseButton1Click:Connect(function() setActiveMenu(1) end)
+manu2Btn.MouseButton1Click:Connect(function() setActiveMenu(2) end)
+
+local function makeCompactToggle(parent, order, text, initialState, onToggle)
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, -4, 0, 29)
+	row.BackgroundColor3 = Color3.fromRGB(38, 28, 49)
+	row.BorderSizePixel = 0
+	row.Parent = parent
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 9)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -62, 1, 0)
+	lbl.Position = UDim2.fromOffset(8, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 11
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.TextColor3 = Color3.fromRGB(250, 232, 244)
+	lbl.Text = text
+	lbl.Parent = row
+
+	local active = initialState
+	local pill = Instance.new("TextButton")
+	pill.Size = UDim2.fromOffset(48, 20)
+	pill.Position = UDim2.new(1, -53, 0.5, -10)
+	pill.Font = Enum.Font.GothamBold
+	pill.TextSize = 10
+	pill.TextColor3 = Color3.fromRGB(255, 255, 255)
+	pill.Parent = row
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+	local function paint()
+		if active then
+			pill.BackgroundColor3 = Color3.fromRGB(255, 135, 190)
+			pill.Text = "ON"
+		else
+			pill.BackgroundColor3 = Color3.fromRGB(72, 58, 86)
+			pill.Text = "OFF"
+		end
+	end
+	paint()
+
+	pill.MouseButton1Click:Connect(function()
+		playAutoSound()
+		active = not active
+		paint()
+		onToggle(active)
+	end)
+end
+
+-- ==================== ROLE & TARGET HELPERS ====================
+local function getPlayerRole(target)
+	local char = target.Character
+	local backpack = target:FindFirstChildOfClass("Backpack")
+	local hasKnife = false
+	local hasGun = false
+
+	local function scan(container)
+		if not container then return end
+		for _, item in ipairs(container:GetChildren()) do
+			if item:IsA("Tool") then
+				local n = string.lower(item.Name)
+				if string.find(n, "knife") then
+					hasKnife = true
+				elseif string.find(n, "gun") or string.find(n, "revolver") or string.find(n, "sheriff") then
+					hasGun = true
+				end
+			end
+		end
+	end
+
+	scan(char)
+	scan(backpack)
+
+	if hasKnife then
+		return "Murderer", Color3.fromRGB(255, 75, 95)
+	elseif hasGun then
+		return "Sheriff", Color3.fromRGB(85, 165, 255)
+	else
+		return "Innocent", Color3.fromRGB(115, 235, 155)
+	end
+end
+
+local function isAlive(target)
+	local char = target and target.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	return char and hum and root and hum.Health > 0
+end
+
+local function getOtherPlayers()
+	local list = {}
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other ~= player then
+			table.insert(list, other)
+		end
+	end
+	table.sort(list, function(a, b)
+		return string.lower(a.Name) < string.lower(b.Name)
+	end)
+	return list
+end
+
+local function findNearestTarget(preferRole)
+	local myChar = player.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not myRoot then return nil end
+
+	local bestPref, bestPrefDist = nil, math.huge
+	local bestAny, bestAnyDist = nil, math.huge
+
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other ~= player and isAlive(other) then
+			local oRoot = other.Character:FindFirstChild("HumanoidRootPart")
+			local dist = (oRoot.Position - myRoot.Position).Magnitude
+			local role = getPlayerRole(other)
+
+			if preferRole and role == preferRole and dist < bestPrefDist then
+				bestPrefDist = dist
+				bestPref = other
+			end
+			if dist < bestAnyDist then
+				bestAnyDist = dist
+				bestAny = other
+			end
+		end
+	end
+
+	return bestPref or bestAny
+end
+
+-- ==================== ESP ====================
+local function clearAllEsp()
+	for targetPlayer, data in pairs(espObjects) do
+		if data.Highlight then data.Highlight:Destroy() end
+		if data.Billboard then data.Billboard:Destroy() end
+		espObjects[targetPlayer] = nil
+	end
+end
+
+local function updatePlayerEsp(target)
+	if target == player or not CONFIG.EspEnabled or not isAlive(target) then
+		if espObjects[target] then
+			if espObjects[target].Highlight then espObjects[target].Highlight:Destroy() end
+			if espObjects[target].Billboard then espObjects[target].Billboard:Destroy() end
+			espObjects[target] = nil
+		end
+		return
+	end
+
+	local char = target.Character
+	local head = char:FindFirstChild("Head")
+	if not head then return end
+
+	local roleName, roleColor = getPlayerRole(target)
+	local isLocked = CONFIG.ModLock and (lockedTarget == target)
+
+	if not espObjects[target] then
+		local hl = Instance.new("Highlight")
+		hl.Name = "YukiEspHighlight"
+		hl.FillTransparency = 0.55
+		hl.OutlineTransparency = 0
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = char
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "YukiEspTag"
+		bb.Adornee = head
+		bb.Size = UDim2.fromOffset(140, 30)
+		bb.StudsOffset = Vector3.new(0, 2.2, 0)
+		bb.AlwaysOnTop = true
+		bb.Parent = head
+
+		local tagLbl = Instance.new("TextLabel")
+		tagLbl.Size = UDim2.fromScale(1, 1)
+		tagLbl.BackgroundTransparency = 1
+		tagLbl.Font = Enum.Font.GothamBold
+		tagLbl.TextSize = 11
+		tagLbl.TextStrokeTransparency = 0.25
+		tagLbl.Parent = bb
+
+		espObjects[target] = { Highlight = hl, Billboard = bb, Label = tagLbl }
+	end
+
+	local entry = espObjects[target]
+	if entry.Highlight and entry.Highlight.Parent ~= char then
+		entry.Highlight.Parent = char
+	end
+	if entry.Highlight then
+		entry.Highlight.FillColor = isLocked and Color3.fromRGB(255, 220, 90) or roleColor
+		entry.Highlight.OutlineColor = isLocked and Color3.fromRGB(255, 130, 195) or roleColor
+	end
+	if entry.Label then
+		entry.Label.TextColor3 = isLocked and Color3.fromRGB(255, 225, 110) or roleColor
+		entry.Label.Text = (isLocked and "★ " or "") .. target.Name .. " [" .. roleName .. "]"
+	end
+end
+
+-- ==================== WEAPON & ACTION ENGINE ====================
+local function equipWeapon(kind)
+	local char = player.Character
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not backpack or not hum then return nil end
+
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") then
+			local n = string.lower(item.Name)
+			if kind == "knife" and string.find(n, "knife") then
+				return item
+			elseif kind == "gun" and (string.find(n, "gun") or string.find(n, "revolver") or string.find(n, "sheriff")) then
+				return item
+			end
+		end
+	end
+
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") then
+			local n = string.lower(item.Name)
+			if kind == "knife" and string.find(n, "knife") then
+				hum:EquipTool(item)
+				return item
+			elseif kind == "gun" and (string.find(n, "gun") or string.find(n, "revolver") or string.find(n, "sheriff")) then
+				hum:EquipTool(item)
+				return item
+			end
+		end
+	end
+
+	return nil
+end
+
+local function triggerWeapon(tool)
+	if not tool then return end
+	local now = os.clock()
+	if now - lastActionTime < 0.24 then return end
+	lastActionTime = now
+
+	pcall(function()
+		tool:Activate()
+	end)
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton1(Vector2.new(500, 500))
+	end)
+end
+
+local function rebuildKillAllQueue()
+	killAllQueue = {}
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other ~= player and isAlive(other) then
+			table.insert(killAllQueue, other)
+		end
+	end
+	killAllIndex = 1
+end
+
+-- ==================== MANU & MANU 2 ITEMS ====================
+makeCompactToggle(manu1Page, 1, "Role ESP (M/S/I)", CONFIG.EspEnabled, function(v)
+	CONFIG.EspEnabled = v
+	if not v then clearAllEsp() end
+end)
+
+makeCompactToggle(manu1Page, 2, "Auto Grab Gun", CONFIG.AutoGrabGun, function(v)
+	CONFIG.AutoGrabGun = v
+end)
+
+makeCompactToggle(manu1Page, 3, "Speed Boost (" .. tostring(CONFIG.SpeedValue) .. ")", CONFIG.SpeedEnabled, function(v)
+	CONFIG.SpeedEnabled = v
+end)
+
+makeCompactToggle(manu1Page, 4, "Auto AFK Guard", CONFIG.AutoAfk, function(v)
+	CONFIG.AutoAfk = v
+	refreshAfkTag()
+end)
+
+makeCompactToggle(manu2Page, 1, "Auto Play Bot", CONFIG.AutoPlayBot, function(v)
+	CONFIG.AutoPlayBot = v
+	lastCheckPos = nil
+end)
+
+makeCompactToggle(manu2Page, 2, "Mod Lock Target", CONFIG.ModLock, function(v)
+	CONFIG.ModLock = v
+	if v then
+		if selectedTpPlayer and isAlive(selectedTpPlayer) then
+			lockedTarget = selectedTpPlayer
+		elseif not lockedTarget or not isAlive(lockedTarget) then
+			lockedTarget = findNearestTarget("Murderer") or findNearestTarget(nil)
+		end
+	else
+		lockedTarget = nil
+	end
+end)
+
+makeCompactToggle(manu2Page, 3, "Auto Murder Shoot", CONFIG.AutoMurderShoot, function(v)
+	CONFIG.AutoMurderShoot = v
+end)
+
+makeCompactToggle(manu2Page, 4, "Kill All (Knife)", CONFIG.AutoKillAll, function(v)
+	CONFIG.AutoKillAll = v
+	if v then
+		rebuildKillAllQueue()
+	end
+end)
+
+local killAllBtnRow = Instance.new("Frame")
+killAllBtnRow.LayoutOrder = 5
+killAllBtnRow.Size = UDim2.new(1, -4, 0, 26)
+killAllBtnRow.BackgroundColor3 = Color3.fromRGB(165, 50, 85)
+killAllBtnRow.BorderSizePixel = 0
+killAllBtnRow.Parent = manu2Page
+Instance.new("UICorner", killAllBtnRow).CornerRadius = UDim.new(0, 8)
+
+local killAllNowBtn = Instance.new("TextButton")
+killAllNowBtn.Size = UDim2.fromScale(1, 1)
+killAllNowBtn.BackgroundTransparency = 1
+killAllNowBtn.Font = Enum.Font.GothamBold
+killAllNowBtn.TextSize = 11
+killAllNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+killAllNowBtn.Text = "❀ Kill All Now"
+killAllNowBtn.Parent = killAllBtnRow
+
+killAllNowBtn.MouseButton1Click:Connect(function()
+	playAutoSound()
+	rebuildKillAllQueue()
+	CONFIG.AutoKillAll = true
+end)
+
+-- Selected Player Header & Scroll Box
+local selectedLabel = Instance.new("TextLabel")
+selectedLabel.LayoutOrder = 6
+selectedLabel.Size = UDim2.new(1, -4, 0, 18)
+selectedLabel.BackgroundTransparency = 1
+selectedLabel.TextXAlignment = Enum.TextXAlignment.Left
+selectedLabel.Font = Enum.Font.GothamBold
+selectedLabel.TextSize = 10
+selectedLabel.TextTruncate = Enum.TextTruncate.AtEnd
+selectedLabel.TextColor3 = Color3.fromRGB(255, 200, 232)
+selectedLabel.Text = "Selected: None"
+selectedLabel.Parent = manu2Page
+
+local playerScrollBox = Instance.new("ScrollingFrame")
+playerScrollBox.LayoutOrder = 7
+playerScrollBox.Size = UDim2.new(1, -4, 0, 74)
+playerScrollBox.BackgroundColor3 = Color3.fromRGB(34, 24, 44)
+playerScrollBox.BorderSizePixel = 0
+playerScrollBox.ScrollBarThickness = 3
+playerScrollBox.CanvasSize = UDim2.fromOffset(0, 0)
+playerScrollBox.AutomaticCanvasSize = Enum.AutomaticSize.Y
+playerScrollBox.Parent = manu2Page
+Instance.new("UICorner", playerScrollBox).CornerRadius = UDim.new(0, 9)
+
+local scrollLayout = Instance.new("UIListLayout", playerScrollBox)
+scrollLayout.Padding = UDim.new(0, 3)
+scrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local scrollPad = Instance.new("UIPadding", playerScrollBox)
+scrollPad.PaddingTop = UDim.new(0, 4)
+scrollPad.PaddingBottom = UDim.new(0, 4)
+scrollPad.PaddingLeft = UDim.new(0, 4)
+scrollPad.PaddingRight = UDim.new(0, 4)
+
+local tpToPlayerBtn = Instance.new("TextButton")
+local tpUserRow = Instance.new("Frame")
+tpUserRow.LayoutOrder = 8
+tpUserRow.Size = UDim2.new(1, -4, 0, 27)
+tpUserRow.BackgroundColor3 = Color3.fromRGB(120, 75, 195)
+tpUserRow.BorderSizePixel = 0
+tpUserRow.Parent = manu2Page
+Instance.new("UICorner", tpUserRow).CornerRadius = UDim.new(0, 9)
+
+tpToPlayerBtn.Size = UDim2.fromScale(1, 1)
+tpToPlayerBtn.BackgroundTransparency = 1
+tpToPlayerBtn.Font = Enum.Font.GothamBold
+tpToPlayerBtn.TextSize = 11
+tpToPlayerBtn.TextTruncate = Enum.TextTruncate.AtEnd
+tpToPlayerBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+tpToPlayerBtn.Text = "❀ TP to Selected Player"
+tpToPlayerBtn.Parent = tpUserRow
+
+local function refreshPlayerListButtons()
+	for _, btn in ipairs(playerListButtons) do
+		if btn and btn.Parent then
+			btn:Destroy()
+		end
+	end
+	playerListButtons = {}
+
+	local others = getOtherPlayers()
+	if #others == 0 then
+		selectedTpPlayer = nil
+		selectedLabel.Text = "Selected: None"
+		return
+	end
+
+	if not selectedTpPlayer or selectedTpPlayer.Parent ~= Players then
+		selectedTpPlayer = others[1]
+	end
+
+	selectedLabel.Text = "Selected: " .. selectedTpPlayer.DisplayName .. " (@" .. selectedTpPlayer.Name .. ")"
+
+	for i, targetP in ipairs(others) do
+		local isSelected = (targetP == selectedTpPlayer)
+		local pBtn = Instance.new("TextButton")
+		pBtn.LayoutOrder = i
+		pBtn.Size = UDim2.new(1, 0, 0, 22)
+		pBtn.BackgroundColor3 = isSelected and Color3.fromRGB(255, 135, 190) or Color3.fromRGB(48, 35, 62)
+		pBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		pBtn.Font = isSelected and Enum.Font.GothamBold or Enum.Font.GothamSemibold
+		pBtn.TextSize = 10
+		pBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		pBtn.Text = (isSelected and "★ " or "") .. targetP.DisplayName .. " (@" .. targetP.Name .. ")"
+		pBtn.Parent = playerScrollBox
+		Instance.new("UICorner", pBtn).CornerRadius = UDim.new(0, 6)
+
+		pBtn.MouseButton1Click:Connect(function()
+			playAutoSound()
+			selectedTpPlayer = targetP
+			if CONFIG.ModLock then
+				lockedTarget = targetP
+			end
+			refreshPlayerListButtons()
+		end)
+
+		table.insert(playerListButtons, pBtn)
+	end
+end
+
+local function teleportToSelectedPlayer()
+	playAutoSound()
+	if not selectedTpPlayer or selectedTpPlayer.Parent ~= Players or not selectedTpPlayer.Character then
+		tpToPlayerBtn.Text = "❀ TP: No Player"
+		task.delay(1, function()
+			if tpToPlayerBtn and tpToPlayerBtn.Parent then
+				tpToPlayerBtn.Text = "❀ TP to Selected Player"
+			end
+		end)
+		return
+	end
+
+	local tRoot = selectedTpPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local myChar = player.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if tRoot and myRoot then
+		myRoot.CFrame = tRoot.CFrame * CFrame.new(0, 0, 3)
+		tpToPlayerBtn.Text = "❀ TP -> @" .. selectedTpPlayer.Name
+		task.delay(1, function()
+			if tpToPlayerBtn and tpToPlayerBtn.Parent then
+				tpToPlayerBtn.Text = "❀ TP to Selected Player"
+			end
+		end)
+	end
+end
+
+tpToPlayerBtn.MouseButton1Click:Connect(teleportToSelectedPlayer)
+
+Players.PlayerAdded:Connect(function()
+	task.wait(0.2)
+	refreshPlayerListButtons()
+end)
+
+Players.PlayerRemoving:Connect(function(leftPlayer)
+	if leftPlayer == lockedTarget then lockedTarget = nil end
+	if leftPlayer == selectedTpPlayer then selectedTpPlayer = nil end
+	if espObjects[leftPlayer] then
+		if espObjects[leftPlayer].Highlight then espObjects[leftPlayer].Highlight:Destroy() end
+		if espObjects[leftPlayer].Billboard then espObjects[leftPlayer].Billboard:Destroy() end
+		espObjects[leftPlayer] = nil
+	end
+	refreshPlayerListButtons()
+end)
+
+-- Minimize & Close
+minBtn.MouseButton1Click:Connect(function()
+	playAutoSound()
+	isMinimized = not isMinimized
+	if isMinimized then
+		body.Visible = false
+		mainFrame.Size = UDim2.fromOffset(262, 36)
+		minBtn.Text = "+"
+	else
+		mainFrame.Size = UDim2.fromOffset(262, 374)
+		body.Visible = true
+		minBtn.Text = "-"
+	end
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	playAutoSound()
+	CONFIG.EspEnabled = false
+	CONFIG.AutoGrabGun = false
+	CONFIG.AutoPlayBot = false
+	CONFIG.ModLock = false
+	CONFIG.AutoMurderShoot = false
+	CONFIG.AutoKillAll = false
+	CONFIG.AutoAfk = false
+	lockedTarget = nil
+	selectedTpPlayer = nil
+	clearAllEsp()
+	screenGui:Destroy()
+end)
+
+-- ==================== GAMEPLAY & COMBAT LOOPS ====================
+local lastGunGrab = 0
+local function tryGrabDroppedGun()
+	if not CONFIG.AutoGrabGun then return end
+	local now = os.clock()
+	if now - lastGunGrab < 0.45 then return end
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root or hum.Health <= 0 then return end
+
+	local gunDrop = workspace:FindFirstChild("GunDrop", true)
+	if gunDrop then
+		local part = gunDrop:IsA("BasePart") and gunDrop or gunDrop:FindFirstChildWhichIsA("BasePart", true)
+		if part and (part.Position - root.Position).Magnitude < 130 then
+			lastGunGrab = now
+			hum:MoveTo(part.Position)
+			if (part.Position - root.Position).Magnitude < 5 then
+				root.CFrame = part.CFrame + Vector3.new(0, 1.2, 0)
+			end
+		end
+	end
+end
+
+local function findNearestCoin(rootPos)
+	local bestPart, bestDist = nil, math.huge
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and (string.lower(obj.Name) == "coin_server" or string.lower(obj.Name) == "coin") then
+			local d = (obj.Position - rootPos).Magnitude
+			if d < bestDist then
+				bestDist = d
+				bestPart = obj
+			end
+		end
+	end
+	return bestPart
+end
+
+local function runAutoMurderShoot(dt, root)
+	if not CONFIG.AutoMurderShoot then return false end
+	local gun = equipWeapon("gun")
+	if not gun then return false end
+
+	local murderer = (CONFIG.ModLock and isAlive(lockedTarget) and getPlayerRole(lockedTarget) == "Murderer")
+		and lockedTarget
+		or findNearestTarget("Murderer")
+
+	if murderer and isAlive(murderer) then
+		local mRoot = murderer.Character:FindFirstChild("HumanoidRootPart")
+		local dist = (mRoot.Position - root.Position).Magnitude
+		if dist <= 85 then
+			local aimPos = mRoot.Position + Vector3.new(0, 1.1, 0)
+			local cam = workspace.CurrentCamera
+			if cam then
+				local desiredCam = CFrame.lookAt(cam.CFrame.Position, aimPos)
+				cam.CFrame = cam.CFrame:Lerp(desiredCam, math.clamp(dt * 18, 0, 1))
+			end
+			local flatGoal = Vector3.new(mRoot.Position.X, root.Position.Y, mRoot.Position.Z)
+			root.CFrame = root.CFrame:Lerp(CFrame.lookAt(root.Position, flatGoal), math.clamp(dt * 16, 0, 1))
+			triggerWeapon(gun)
+			return true
+		end
+	end
+	return false
+end
+
+local function runKillAll(now, hum, root)
+	if not CONFIG.AutoKillAll then return false end
+
+	local currentTarget = killAllQueue[killAllIndex]
+	if not currentTarget or not isAlive(currentTarget) then
+		rebuildKillAllQueue()
+		currentTarget = killAllQueue[killAllIndex]
+		if not currentTarget then
+			CONFIG.AutoKillAll = false
+			return false
+		end
+	end
+
+	local knife = equipWeapon("knife")
+	local tRoot = currentTarget.Character:FindFirstChild("HumanoidRootPart")
+	local dist = (tRoot.Position - root.Position).Magnitude
+
+	hum:MoveTo(tRoot.Position)
+	if dist > 6.5 and (now - lastKillStepTime > 0.75) then
+		lastKillStepTime = now
+		root.CFrame = tRoot.CFrame * CFrame.new(0, 0, 2.8)
+	end
+
+	if dist <= 7.5 then
+		triggerWeapon(knife)
+		if not isAlive(currentTarget) or (now - lastKillStepTime > 1.2) then
+			killAllIndex += 1
+		end
+	end
+
+	return true
+end
+
+local function runFixedBot(now, hum, root)
+	if now - lastStuckCheck >= 1.2 then
+		if lastCheckPos and (root.Position - lastCheckPos).Magnitude < 2.2 then
+			hum.Jump = true
+			strafeDir = -strafeDir
+			stuckBoostUntil = now + 0.8
+		end
+		lastCheckPos = root.Position
+		lastStuckCheck = now
+	end
+
+	if now - lastStrafeChange >= 0.7 then
+		lastStrafeChange = now
+		strafeDir = (math.random(1, 2) == 1) and 1 or -1
+	end
+
+	local myRole = getPlayerRole(player)
+
+	if myRole == "Murderer" then
+		local knife = equipWeapon("knife")
+		local target = (CONFIG.ModLock and isAlive(lockedTarget)) and lockedTarget or findNearestTarget(nil)
+		if target and isAlive(target) then
+			local tRoot = target.Character.HumanoidRootPart
+			local toT = tRoot.Position - root.Position
+			local dist = toT.Magnitude
+			local flat = Vector3.new(toT.X, 0, toT.Z)
+			if flat.Magnitude > 0.01 then
+				flat = flat.Unit
+				local side = Vector3.new(-flat.Z, 0, flat.X) * strafeDir * 0.2
+				hum:MoveTo(tRoot.Position + side)
+			end
+			if dist < 12 and math.random() < 0.06 then
+				hum.Jump = true
+			end
+			if dist <= 6.5 then
+				triggerWeapon(knife)
+			end
+		end
+	elseif myRole == "Sheriff" then
+		local gun = equipWeapon("gun")
+		local murderer = (CONFIG.ModLock and isAlive(lockedTarget)) and lockedTarget or findNearestTarget("Murderer")
+		if murderer and isAlive(murderer) then
+			local mRoot = murderer.Character.HumanoidRootPart
+			local toM = mRoot.Position - root.Position
+			local dist = toM.Magnitude
+			local flat = Vector3.new(toM.X, 0, toM.Z)
+			if flat.Magnitude > 0.01 then
+				flat = flat.Unit
+				local side = Vector3.new(-flat.Z, 0, flat.X) * strafeDir
+				local moveGoal = (dist > 26) and (root.Position + flat * 12) or (root.Position + (side + flat * 0.15).Unit * 8)
+				hum:MoveTo(moveGoal)
+			end
+			if gun and dist <= 80 then
+				triggerWeapon(gun)
+			end
+		end
+	else
+		local murderer = findNearestTarget("Murderer")
+		local mRoot = murderer and isAlive(murderer) and murderer.Character:FindFirstChild("HumanoidRootPart")
+		if mRoot and (mRoot.Position - root.Position).Magnitude < 22 then
+			local away = root.Position - mRoot.Position
+			local flatAway = Vector3.new(away.X, 0, away.Z)
+			if flatAway.Magnitude > 0.01 then
+				local side = Vector3.new(-flatAway.Z, 0, flatAway.X) * strafeDir * 0.5
+				hum:MoveTo(root.Position + (flatAway.Unit + side).Unit * 14)
+				if math.random() < 0.1 then
+					hum.Jump = true
+				end
+			end
+		else
+			local coin = findNearestCoin(root.Position)
+			if coin then
+				local offset = Vector3.new(math.random(-1, 1), 0, math.random(-1, 1))
+				hum:MoveTo(coin.Position + offset)
+			end
+		end
+	end
+end
+
+local function applyModLock(dt, root)
+	if not CONFIG.ModLock then
+		lockedTarget = nil
+		return
+	end
+
+	if not lockedTarget or not isAlive(lockedTarget) then
+		lockedTarget = (selectedTpPlayer and isAlive(selectedTpPlayer)) and selectedTpPlayer or findNearestTarget("Murderer") or findNearestTarget(nil)
+	end
+
+	if lockedTarget and isAlive(lockedTarget) then
+		local tRoot = lockedTarget.Character.HumanoidRootPart
+		local aimPoint = tRoot.Position + Vector3.new(0, 1.15, 0)
+		local cam = workspace.CurrentCamera
+		if cam then
+			local desiredCam = CFrame.lookAt(cam.CFrame.Position, aimPoint)
+			cam.CFrame = cam.CFrame:Lerp(desiredCam, math.clamp(dt * 16, 0, 1))
+		end
+
+		local flatTarget = Vector3.new(tRoot.Position.X, root.Position.Y, tRoot.Position.Z)
+		local desiredRoot = CFrame.lookAt(root.Position, flatTarget)
+		root.CFrame = root.CFrame:Lerp(desiredRoot, math.clamp(dt * 14, 0, 1))
+	end
+end
+
+-- ==================== ANTI-AFK & PING ====================
+local function getPingMs()
+	local ok, val = pcall(function()
+		local pingItem = Stats.Network.ServerStatsItem["Data Ping"]
+		return pingItem and pingItem:GetValue()
+	end)
+	if ok and type(val) == "number" then
+		return math.max(0, math.floor(val + 0.5))
+	end
+	return nil
+end
+
+player.Idled:Connect(function()
+	if not CONFIG.AutoAfk then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+end)
+
+local lastPingUpdate = 0
+local lastEspUpdate = 0
+local lastListRefresh = 0
+
+refreshPlayerListButtons()
+
+RunService.Heartbeat:Connect(function(dt)
+	if not mainFrame.Parent then return end
+
+	local now = os.clock()
+	local elapsed = math.floor(now - startTime)
+	local h = math.floor(elapsed / 3600)
+	local m = math.floor((elapsed % 3600) / 60)
+	local s = elapsed % 60
+	timerLbl.Text = string.format("%02d:%02d:%02d", h, m, s)
+
+	if now - lastListRefresh >= 2.0 then
+		lastListRefresh = now
+		local currentCount = #playerListButtons
+		local actualOthers = #getOtherPlayers()
+		if currentCount ~= actualOthers then
+			refreshPlayerListButtons()
+		end
+	end
+
+	if now - lastPingUpdate >= 0.75 then
+		lastPingUpdate = now
+		local ping = getPingMs()
+		if ping then
+			pingLbl.Text = "Ping: " .. tostring(ping) .. " ms"
+			if ping <= 90 then
+				pingLbl.TextColor3 = Color3.fromRGB(155, 245, 195)
+			elseif ping <= 180 then
+				pingLbl.TextColor3 = Color3.fromRGB(255, 225, 140)
+			else
+				pingLbl.TextColor3 = Color3.fromRGB(255, 140, 160)
+			end
+		else
+			pingLbl.Text = "Ping: N/A"
+		end
+	end
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+
+	if hum and root and hum.Health > 0 then
+		if CONFIG.SpeedEnabled then
+			hum.WalkSpeed = CONFIG.SpeedValue
+		elseif now < stuckBoostUntil then
+			hum.WalkSpeed = 24
+		end
+
+		tryGrabDroppedGun()
+		runAutoMurderShoot(dt, root)
+		applyModLock(dt, root)
+
+		local killedAllStep = runKillAll(now, hum, root)
+		if CONFIG.AutoPlayBot and not killedAllStep then
+			runFixedBot(now, hum, root)
+		end
+	end
+
+	if CONFIG.EspEnabled and (now - lastEspUpdate >= 0.35) then
+		lastEspUpdate = now
+		for _, p in ipairs(Players:GetPlayers()) do
+			updatePlayerEsp(p)
+		end
+	end
+end)
