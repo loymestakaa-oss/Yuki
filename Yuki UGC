@@ -1,0 +1,998 @@
+local Players = game:GetService("Players")
+local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Stats = game:GetService("Stats")
+local SoundService = game:GetService("SoundService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+-- ==================== YUKI SLEEP UGC CONFIG ====================
+local CONFIG = {
+	SpeedEnabled = true,
+	SpeedValue = 35,
+	DefaultWalkSpeed = 16,
+	SpeedChoices = { 30, 35, 45, 50 },
+	AutoRunCoin = true,
+	AutoJump = true,
+	AutoAfk = true,
+}
+-- ===============================================================
+
+local isMinimized = false
+local isClosed = false
+local startTime = os.clock()
+local lastTapSoundTime = 0
+local lastPulseTime = 0
+local lastCacheRebuildTime = 0
+local lastMoveIssuedAt = 0
+local lastJumpTime = 0
+local lastStuckCheckTime = 0
+local lastStuckCheckPos = nil
+
+local gotCoinsCount = 0
+local remainingCoinsCount = 0
+local connections = {}
+
+-- Smooth Coin Target State (No Teleport, No Donate, No Jitter)
+local cachedCoins = {}
+local currentCoinEntry = nil
+local currentCoinAssignedAt = 0
+local currentCoinStartDist = math.huge
+local ignoredCoins = {}
+
+local function trackConn(conn)
+	if conn then
+		table.insert(connections, conn)
+	end
+	return conn
+end
+
+local function getGuiParent()
+	local ok, result = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok and result then return result end
+
+	local coreOk = pcall(function()
+		local _ = CoreGui:FindFirstChildOfClass("Folder")
+	end)
+	if coreOk then return CoreGui end
+
+	return player:WaitForChild("PlayerGui")
+end
+
+local parentGui = getGuiParent()
+for _, name in ipairs({ "YukiSleepUgcMenu", "YukiEvadeMenu", "YukiMm2Menu" }) do
+	local oldGui = parentGui:FindFirstChild(name)
+	if oldGui then oldGui:Destroy() end
+end
+
+-- ==================== AUTO CLICK SOUND & SHORT TAP ====================
+local clickSound = Instance.new("Sound")
+clickSound.Name = "YukiSleepUgcClick"
+clickSound.SoundId = "rbxassetid://6895079853"
+clickSound.Volume = 0.7
+clickSound.PlaybackSpeed = 1.2
+clickSound.Parent = SoundService
+
+local function playAutoSound()
+	if isClosed then return end
+	local now = os.clock()
+	if now - lastTapSoundTime < 0.08 then return end
+	lastTapSoundTime = now
+	pcall(function()
+		clickSound.TimePosition = 0
+		clickSound:Play()
+	end)
+end
+
+local function bindShortTap(btn, callback)
+	local lastTap = 0
+	local origSize = btn.Size
+	local pressedSize = UDim2.new(
+		origSize.X.Scale * 0.96,
+		math.max(0, origSize.X.Offset - 2),
+		origSize.Y.Scale * 0.94,
+		math.max(0, origSize.Y.Offset - 2)
+	)
+
+	local function fireTap()
+		if isClosed then return end
+		local now = os.clock()
+		if now - lastTap < 0.12 then return end
+		lastTap = now
+
+		playAutoSound()
+		pcall(function()
+			local shrink = TweenService:Create(btn, TweenInfo.new(0.055, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Size = pressedSize
+			})
+			local expand = TweenService:Create(btn, TweenInfo.new(0.065, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Size = origSize
+			})
+			shrink:Play()
+			shrink.Completed:Connect(function()
+				if btn and btn.Parent and not isClosed then
+					expand:Play()
+				end
+			end)
+		end)
+
+		if callback then
+			callback()
+		end
+	end
+
+	trackConn(btn.MouseButton1Click:Connect(fireTap))
+	trackConn(btn.Activated:Connect(fireTap))
+end
+
+-- ==================== YUKI SLEEP UGC GUI (ALL DEVICES / iOS) ====================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "YukiSleepUgcMenu"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999999
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Enabled = true
+screenGui.Parent = parentGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "YukiSleepUgcCard"
+mainFrame.Size = UDim2.fromOffset(268, 368)
+mainFrame.Position = UDim2.new(0.5, -134, 0.24, -120)
+mainFrame.BackgroundColor3 = Color3.fromRGB(27, 22, 38)
+mainFrame.BorderSizePixel = 0
+mainFrame.ZIndex = 10
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Visible = true
+mainFrame.Parent = screenGui
+
+local uiScale = Instance.new("UIScale")
+uiScale.Scale = 1
+uiScale.Parent = mainFrame
+
+local function updateDeviceScale()
+	if isClosed or not screenGui.Parent then return end
+	local cam = workspace.CurrentCamera
+	if cam then
+		local vp = cam.ViewportSize
+		local minDim = math.min(vp.X, vp.Y)
+		if minDim > 0 and minDim < 420 then
+			uiScale.Scale = math.clamp(minDim / 420, 0.78, 1)
+		else
+			uiScale.Scale = 1
+		end
+	end
+end
+updateDeviceScale()
+if workspace.CurrentCamera then
+	trackConn(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateDeviceScale))
+end
+
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 16)
+local stroke = Instance.new("UIStroke", mainFrame)
+stroke.Color = Color3.fromRGB(255, 155, 205)
+stroke.Thickness = 1.8
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 36)
+header.BackgroundColor3 = Color3.fromRGB(48, 33, 62)
+header.BorderSizePixel = 0
+header.ZIndex = 11
+header.Visible = true
+header.Parent = mainFrame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 16)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -76, 1, 0)
+titleLbl.Position = UDim2.fromOffset(12, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 13
+titleLbl.TextColor3 = Color3.fromRGB(255, 212, 238)
+titleLbl.Text = "❀ Yuki Sleep • UGC ♡"
+titleLbl.ZIndex = 12
+titleLbl.Visible = true
+titleLbl.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(22, 22)
+minBtn.Position = UDim2.new(1, -52, 0.5, -11)
+minBtn.BackgroundColor3 = Color3.fromRGB(255, 175, 215)
+minBtn.TextColor3 = Color3.fromRGB(35, 22, 42)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 13
+minBtn.Text = "-"
+minBtn.ZIndex = 12
+minBtn.Visible = true
+minBtn.Parent = header
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(1, 0)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(22, 22)
+closeBtn.Position = UDim2.new(1, -26, 0.5, -11)
+closeBtn.BackgroundColor3 = Color3.fromRGB(255, 115, 150)
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 11
+closeBtn.Text = "×"
+closeBtn.ZIndex = 12
+closeBtn.Visible = true
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(1, 0)
+
+-- Content Root
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, -16, 1, -42)
+body.Position = UDim2.fromOffset(8, 39)
+body.BackgroundTransparency = 1
+body.ZIndex = 11
+body.Visible = true
+body.Parent = mainFrame
+
+-- Profile Card (Avatar + Nickname Top + Username Below + Ping + Timer)
+local profileCard = Instance.new("Frame")
+profileCard.Size = UDim2.new(1, 0, 0, 62)
+profileCard.BackgroundColor3 = Color3.fromRGB(40, 29, 52)
+profileCard.BorderSizePixel = 0
+profileCard.ZIndex = 11
+profileCard.Visible = true
+profileCard.Parent = body
+Instance.new("UICorner", profileCard).CornerRadius = UDim.new(0, 12)
+
+local avatarImg = Instance.new("ImageLabel")
+avatarImg.Size = UDim2.fromOffset(44, 44)
+avatarImg.Position = UDim2.fromOffset(8, 9)
+avatarImg.BackgroundColor3 = Color3.fromRGB(58, 42, 74)
+avatarImg.BorderSizePixel = 0
+avatarImg.ZIndex = 12
+avatarImg.Visible = true
+avatarImg.Parent = profileCard
+Instance.new("UICorner", avatarImg).CornerRadius = UDim.new(1, 0)
+Instance.new("UIStroke", avatarImg).Color = Color3.fromRGB(255, 165, 210)
+
+task.spawn(function()
+	local ok, thumb = pcall(function()
+		return Players:GetUserThumbnailAsync(
+			player.UserId,
+			Enum.ThumbnailType.HeadShot,
+			Enum.ThumbnailSize.Size100x100
+		)
+	end)
+	if ok and thumb and avatarImg.Parent and not isClosed then
+		avatarImg.Image = thumb
+	end
+end)
+
+local nicknameLbl = Instance.new("TextLabel")
+nicknameLbl.Size = UDim2.new(1, -62, 0, 17)
+nicknameLbl.Position = UDim2.fromOffset(58, 5)
+nicknameLbl.BackgroundTransparency = 1
+nicknameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nicknameLbl.Font = Enum.Font.GothamBold
+nicknameLbl.TextSize = 12
+nicknameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+nicknameLbl.TextColor3 = Color3.fromRGB(255, 225, 240)
+nicknameLbl.Text = player.DisplayName
+nicknameLbl.ZIndex = 12
+nicknameLbl.Visible = true
+nicknameLbl.Parent = profileCard
+
+local usernameBelowLbl = Instance.new("TextLabel")
+usernameBelowLbl.Size = UDim2.new(1, -62, 0, 15)
+usernameBelowLbl.Position = UDim2.fromOffset(58, 22)
+usernameBelowLbl.BackgroundTransparency = 1
+usernameBelowLbl.TextXAlignment = Enum.TextXAlignment.Left
+usernameBelowLbl.Font = Enum.Font.GothamSemibold
+usernameBelowLbl.TextSize = 10
+usernameBelowLbl.TextTruncate = Enum.TextTruncate.AtEnd
+usernameBelowLbl.TextColor3 = Color3.fromRGB(225, 185, 215)
+usernameBelowLbl.Text = "@" .. player.Name
+usernameBelowLbl.ZIndex = 12
+usernameBelowLbl.Visible = true
+usernameBelowLbl.Parent = profileCard
+
+local pingLbl = Instance.new("TextLabel")
+pingLbl.Size = UDim2.new(0.55, 0, 0, 15)
+pingLbl.Position = UDim2.fromOffset(58, 40)
+pingLbl.BackgroundTransparency = 1
+pingLbl.TextXAlignment = Enum.TextXAlignment.Left
+pingLbl.Font = Enum.Font.GothamSemibold
+pingLbl.TextSize = 10
+pingLbl.TextColor3 = Color3.fromRGB(165, 245, 210)
+pingLbl.Text = "Ping: ... ms"
+pingLbl.ZIndex = 12
+pingLbl.Visible = true
+pingLbl.Parent = profileCard
+
+local timerLbl = Instance.new("TextLabel")
+timerLbl.Size = UDim2.new(0.45, -8, 0, 15)
+timerLbl.Position = UDim2.new(0.55, 0, 0, 40)
+timerLbl.BackgroundTransparency = 1
+timerLbl.TextXAlignment = Enum.TextXAlignment.Right
+timerLbl.Font = Enum.Font.GothamSemibold
+timerLbl.TextSize = 10
+timerLbl.TextColor3 = Color3.fromRGB(235, 195, 220)
+timerLbl.Text = "00:00:00"
+timerLbl.ZIndex = 12
+timerLbl.Visible = true
+timerLbl.Parent = profileCard
+
+-- AFK Status Bar ("Active")
+local afkTagBar = Instance.new("Frame")
+afkTagBar.Size = UDim2.new(1, 0, 0, 20)
+afkTagBar.Position = UDim2.fromOffset(0, 65)
+afkTagBar.BackgroundColor3 = Color3.fromRGB(36, 26, 47)
+afkTagBar.BorderSizePixel = 0
+afkTagBar.ZIndex = 11
+afkTagBar.Visible = true
+afkTagBar.Parent = body
+Instance.new("UICorner", afkTagBar).CornerRadius = UDim.new(0, 7)
+
+local afkTagLbl = Instance.new("TextLabel")
+afkTagLbl.Size = UDim2.new(1, -12, 1, 0)
+afkTagLbl.Position = UDim2.fromOffset(6, 0)
+afkTagLbl.BackgroundTransparency = 1
+afkTagLbl.TextXAlignment = Enum.TextXAlignment.Left
+afkTagLbl.Font = Enum.Font.GothamBold
+afkTagLbl.TextSize = 10
+afkTagLbl.TextColor3 = Color3.fromRGB(155, 245, 195)
+afkTagLbl.Text = "Active"
+afkTagLbl.ZIndex = 12
+afkTagLbl.Visible = true
+afkTagLbl.Parent = afkTagBar
+
+local function refreshAfkTag()
+	if isClosed then return end
+	if CONFIG.AutoAfk then
+		afkTagLbl.Text = "Active"
+		afkTagLbl.TextColor3 = Color3.fromRGB(155, 245, 195)
+	else
+		afkTagLbl.Text = "Paused"
+		afkTagLbl.TextColor3 = Color3.fromRGB(255, 145, 165)
+	end
+end
+refreshAfkTag()
+
+-- Coin Counter & Speed Status Banner
+local statusBanner = Instance.new("Frame")
+statusBanner.Size = UDim2.new(1, 0, 0, 24)
+statusBanner.Position = UDim2.fromOffset(0, 88)
+statusBanner.BackgroundColor3 = Color3.fromRGB(45, 31, 61)
+statusBanner.BorderSizePixel = 0
+statusBanner.ZIndex = 11
+statusBanner.Visible = true
+statusBanner.Parent = body
+Instance.new("UICorner", statusBanner).CornerRadius = UDim.new(0, 8)
+local statusStroke = Instance.new("UIStroke", statusBanner)
+statusStroke.Color = Color3.fromRGB(255, 160, 210)
+statusStroke.Thickness = 1
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -10, 1, 0)
+statusLbl.Position = UDim2.fromOffset(5, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Font = Enum.Font.GothamBold
+statusLbl.TextSize = 10
+statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+statusLbl.TextColor3 = Color3.fromRGB(255, 220, 130)
+statusLbl.Text = "Got: 0 | Spd: 35 | Left: 0"
+statusLbl.ZIndex = 12
+statusLbl.Visible = true
+statusLbl.Parent = statusBanner
+
+local speedToggleLblRef = nil
+local speedChoiceBtns = {}
+
+local function refreshSpeedSelectorUI()
+	if isClosed then return end
+	if speedToggleLblRef then
+		speedToggleLblRef.Text = "Speed (" .. tostring(CONFIG.SpeedValue) .. ")"
+	end
+	for spdVal, btn in pairs(speedChoiceBtns) do
+		if btn and btn.Parent then
+			if spdVal == CONFIG.SpeedValue then
+				btn.BackgroundColor3 = Color3.fromRGB(255, 135, 190)
+				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			else
+				btn.BackgroundColor3 = Color3.fromRGB(54, 40, 70)
+				btn.TextColor3 = Color3.fromRGB(220, 195, 235)
+			end
+		end
+	end
+end
+
+local function refreshStatusBanner()
+	if isClosed then return end
+	local spdStr = CONFIG.SpeedEnabled and ("Spd:" .. tostring(CONFIG.SpeedValue)) or "Spd:Def"
+	statusLbl.Text = "Got: " .. tostring(gotCoinsCount) .. " | " .. spdStr .. " | Left:" .. tostring(remainingCoinsCount)
+	statusLbl.TextColor3 = Color3.fromRGB(255, 220, 130)
+	refreshSpeedSelectorUI()
+end
+refreshStatusBanner()
+
+-- Controls Scroll Container
+local menuScroll = Instance.new("ScrollingFrame")
+menuScroll.Size = UDim2.new(1, 0, 1, -116)
+menuScroll.Position = UDim2.fromOffset(0, 116)
+menuScroll.BackgroundTransparency = 1
+menuScroll.ScrollBarThickness = 3
+menuScroll.CanvasSize = UDim2.fromOffset(0, 240)
+menuScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+menuScroll.ZIndex = 11
+menuScroll.Visible = true
+menuScroll.Parent = body
+
+local menuLayout = Instance.new("UIListLayout", menuScroll)
+menuLayout.Padding = UDim.new(0, 5)
+menuLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+trackConn(menuLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	if not isClosed then
+		menuScroll.CanvasSize = UDim2.fromOffset(0, menuLayout.AbsoluteContentSize.Y + 8)
+	end
+end))
+
+local function makeToggle(order, text, initialState, onToggle, isSpeedToggle)
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, -6, 0, 29)
+	row.BackgroundColor3 = Color3.fromRGB(38, 28, 49)
+	row.BorderSizePixel = 0
+	row.ZIndex = 12
+	row.Visible = true
+	row.Parent = menuScroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 9)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -62, 1, 0)
+	lbl.Position = UDim2.fromOffset(8, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 11
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.TextColor3 = Color3.fromRGB(250, 232, 244)
+	lbl.Text = text
+	lbl.ZIndex = 13
+	lbl.Visible = true
+	lbl.Parent = row
+
+	if isSpeedToggle then
+		speedToggleLblRef = lbl
+	end
+
+	local active = initialState
+	local pill = Instance.new("TextButton")
+	pill.Size = UDim2.fromOffset(48, 20)
+	pill.Position = UDim2.new(1, -53, 0.5, -10)
+	pill.Font = Enum.Font.GothamBold
+	pill.TextSize = 10
+	pill.TextColor3 = Color3.fromRGB(255, 255, 255)
+	pill.ZIndex = 13
+	pill.Visible = true
+	pill.Parent = row
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+	local function paint()
+		if active then
+			pill.BackgroundColor3 = Color3.fromRGB(255, 135, 190)
+			pill.Text = "ON"
+		else
+			pill.BackgroundColor3 = Color3.fromRGB(72, 58, 86)
+			pill.Text = "OFF"
+		end
+	end
+	paint()
+
+	bindShortTap(pill, function()
+		active = not active
+		paint()
+		onToggle(active)
+	end)
+end
+
+local function makeSpeedSelectorRow(order)
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, -6, 0, 32)
+	row.BackgroundColor3 = Color3.fromRGB(38, 28, 49)
+	row.BorderSizePixel = 0
+	row.ZIndex = 12
+	row.Visible = true
+	row.Parent = menuScroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 9)
+
+	local cap = Instance.new("TextLabel")
+	cap.Size = UDim2.new(0, 66, 1, 0)
+	cap.Position = UDim2.fromOffset(8, 0)
+	cap.BackgroundTransparency = 1
+	cap.TextXAlignment = Enum.TextXAlignment.Left
+	cap.Font = Enum.Font.GothamBold
+	cap.TextSize = 10
+	cap.TextColor3 = Color3.fromRGB(255, 212, 238)
+	cap.Text = "Sleep Spd:"
+	cap.ZIndex = 13
+	cap.Visible = true
+	cap.Parent = row
+
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.new(1, -78, 1, -6)
+	holder.Position = UDim2.fromOffset(74, 3)
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 13
+	holder.Visible = true
+	holder.Parent = row
+
+	local grid = Instance.new("UIListLayout", holder)
+	grid.FillDirection = Enum.FillDirection.Horizontal
+	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	grid.VerticalAlignment = Enum.VerticalAlignment.Center
+	grid.Padding = UDim.new(0, 4)
+
+	for _, spdVal in ipairs(CONFIG.SpeedChoices) do
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(0.25, -3, 1, 0)
+		btn.BorderSizePixel = 0
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 10
+		btn.Text = tostring(spdVal)
+		btn.ZIndex = 14
+		btn.Visible = true
+		btn.Parent = holder
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+		speedChoiceBtns[spdVal] = btn
+
+		bindShortTap(btn, function()
+			CONFIG.SpeedValue = spdVal
+			CONFIG.SpeedEnabled = true
+			refreshStatusBanner()
+		end)
+	end
+
+	refreshSpeedSelectorUI()
+end
+
+-- ==================== LEADERSTATS COIN COUNTER HOOK ====================
+local function hookLeaderstatsCoinCounter()
+	if isClosed then return end
+	local ls = player:FindFirstChild("leaderstats")
+	if not ls then return end
+	for _, valObj in ipairs(ls:GetChildren()) do
+		if valObj:IsA("IntValue") or valObj:IsA("NumberValue") then
+			local lname = string.lower(valObj.Name)
+			if string.find(lname, "coin", 1, true) or string.find(lname, "token", 1, true) or string.find(lname, "gem", 1, true) or string.find(lname, "candy", 1, true) then
+				local lastVal = valObj.Value
+				trackConn(valObj.Changed:Connect(function(newVal)
+					if isClosed then return end
+					if type(newVal) == "number" and newVal > lastVal then
+						gotCoinsCount += (newVal - lastVal)
+						lastVal = newVal
+						refreshStatusBanner()
+					elseif type(newVal) == "number" then
+						lastVal = newVal
+					end
+				end))
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	local ls = player:WaitForChild("leaderstats", 15)
+	if ls and not isClosed then
+		hookLeaderstatsCoinCounter()
+	end
+end)
+
+-- ==================== ULTRA-SMOOTH COIN RUN & WORKING AUTO JUMP ====================
+local BLOCKED_KEYWORDS = {
+	"donate", "donation", "tip", "booth", "stand",
+	"robux", "devproduct", "gamepass", "shop", "store"
+}
+
+local COLLECTIBLE_COIN_KEYWORDS = {
+	"coin", "token", "ticket", "gem", "orb", "candy", "star", "gift", "present", "pickup", "cash", "money"
+}
+
+local function isBlockedDonateOrShopObject(obj)
+	local current = obj
+	for _ = 1, 4 do
+		if not current or current == workspace then break end
+		local lname = string.lower(current.Name)
+		for _, blocked in ipairs(BLOCKED_KEYWORDS) do
+			if string.find(lname, blocked, 1, true) then
+				return true
+			end
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function extractCoinPositionAndPart(obj)
+	if obj:IsA("BasePart") then
+		if obj.Transparency >= 0.98 then return nil, nil end
+		return obj.Position, obj
+	elseif obj:IsA("Model") then
+		local ok, cf = pcall(function()
+			return obj:GetPivot()
+		end)
+		if ok and cf then
+			local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+			if part and part.Transparency >= 0.98 then return nil, nil end
+			return cf.Position, part
+		end
+	end
+	return nil, nil
+end
+
+local function isReceivableCoinObject(obj, now)
+	if not obj or not obj.Parent then
+		return false
+	end
+	if ignoredCoins[obj] and now < ignoredCoins[obj] then
+		return false
+	end
+	if isBlockedDonateOrShopObject(obj) then
+		return false
+	end
+
+	local lname = string.lower(obj.Name)
+	local parentName = obj.Parent and string.lower(obj.Parent.Name) or ""
+	for _, kw in ipairs(COLLECTIBLE_COIN_KEYWORDS) do
+		if string.find(lname, kw, 1, true) or string.find(parentName, kw, 1, true) then
+			local pos = extractCoinPositionAndPart(obj)
+			if pos ~= nil then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function rebuildCachedCoins(now)
+	local list = {}
+	local seen = {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if (obj:IsA("BasePart") or obj:IsA("Model")) and not seen[obj] then
+			if obj:IsA("BasePart") and obj.Parent and obj.Parent:IsA("Model") and isReceivableCoinObject(obj.Parent, now) then
+				continue
+			end
+			if isReceivableCoinObject(obj, now) then
+				local pos, part = extractCoinPositionAndPart(obj)
+				if pos ~= nil then
+					seen[obj] = true
+					table.insert(list, { obj = obj, part = part, pos = pos })
+				end
+			end
+		end
+	end
+	cachedCoins = list
+	remainingCoinsCount = #list
+	lastCacheRebuildTime = now
+end
+
+local function pickNearestCachedCoin(rootPos, now)
+	local bestEntry, bestDist = nil, math.huge
+	local validCount = 0
+
+	for _, entry in ipairs(cachedCoins) do
+		local obj = entry.obj
+		if obj and obj.Parent and not (ignoredCoins[obj] and now < ignoredCoins[obj]) then
+			local pos, part = extractCoinPositionAndPart(obj)
+			if pos ~= nil then
+				entry.pos = pos
+				entry.part = part
+				validCount += 1
+				local d = (pos - rootPos).Magnitude
+				if d < 1800 and d < bestDist then
+					bestDist = d
+					bestEntry = entry
+				end
+			end
+		end
+	end
+
+	remainingCoinsCount = validCount
+	return bestEntry, bestDist
+end
+
+local function performReliableJump(hum)
+	if not hum or hum.Health <= 0 then return end
+	local state = hum:GetState()
+	if state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then
+		return
+	end
+	hum.Jump = true
+	pcall(function()
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end)
+end
+
+local function collectCoinAndCount(entry, root, now)
+	if isClosed or not entry then return end
+	gotCoinsCount += 1
+	if entry.obj then
+		ignoredCoins[entry.obj] = now + 3.5
+	end
+	currentCoinEntry = nil
+	lastMoveIssuedAt = 0
+	if entry.part and root and type(firetouchinterest) == "function" then
+		pcall(function()
+			firetouchinterest(root, entry.part, 0)
+			firetouchinterest(root, entry.part, 1)
+		end)
+	end
+	refreshStatusBanner()
+end
+
+local function runAutoCoinAndJumpSmooth(now, hum, root)
+	if isClosed or not hum or not root or hum.Health <= 0 then
+		return
+	end
+
+	-- Keep WalkSpeed smooth and consistent
+	if CONFIG.SpeedEnabled and hum.WalkSpeed ~= CONFIG.SpeedValue then
+		hum.WalkSpeed = CONFIG.SpeedValue
+	end
+
+	-- Working Auto Jump (periodic jump while moving + instant stuck jump)
+	if CONFIG.AutoJump then
+		local isMoving = hum.MoveDirection.Magnitude > 0.1 or (CONFIG.AutoRunCoin and currentCoinEntry ~= nil)
+		if isMoving and (now - lastJumpTime) >= 1.25 then
+			lastJumpTime = now
+			performReliableJump(hum)
+		end
+
+		if (now - lastStuckCheckTime) >= 0.7 then
+			if lastStuckCheckPos and isMoving and (root.Position - lastStuckCheckPos).Magnitude < 1.8 then
+				lastJumpTime = now
+				performReliableJump(hum)
+			end
+			lastStuckCheckPos = root.Position
+			lastStuckCheckTime = now
+		end
+	end
+
+	if not CONFIG.AutoRunCoin then
+		currentCoinEntry = nil
+		lastMoveIssuedAt = 0
+		return
+	end
+
+	-- Rebuild coin cache every 1.5s so movement stays silky smooth with zero stutter
+	if (now - lastCacheRebuildTime) >= 1.5 or #cachedCoins == 0 then
+		rebuildCachedCoins(now)
+		refreshStatusBanner()
+	end
+
+	-- Validate locked coin target without jittery switching
+	if currentCoinEntry then
+		local obj = currentCoinEntry.obj
+		if not obj or not obj.Parent or (ignoredCoins[obj] and now < ignoredCoins[obj]) then
+			collectCoinAndCount(currentCoinEntry, root, now)
+		else
+			local curPos, curPart = extractCoinPositionAndPart(obj)
+			if curPos then
+				currentCoinEntry.pos = curPos
+				currentCoinEntry.part = curPart
+				local dist = (curPos - root.Position).Magnitude
+				if dist < 6.5 then
+					collectCoinAndCount(currentCoinEntry, root, now)
+				elseif (now - currentCoinAssignedAt) > 7.0 and dist > (currentCoinStartDist * 0.88) then
+					ignoredCoins[obj] = now + 5.0
+					currentCoinEntry = nil
+					lastMoveIssuedAt = 0
+				end
+			else
+				collectCoinAndCount(currentCoinEntry, root, now)
+			end
+		end
+	end
+
+	-- Pick next nearest coin only when current target is finished
+	if not currentCoinEntry then
+		local nextEntry, nextDist = pickNearestCachedCoin(root.Position, now)
+		if nextEntry then
+			currentCoinEntry = nextEntry
+			currentCoinAssignedAt = now
+			currentCoinStartDist = nextDist
+			lastMoveIssuedAt = 0
+		end
+		refreshStatusBanner()
+	end
+
+	-- Steady MoveTo refresh every 1.0s (prevents iOS 8s MoveTo timeout without jitter)
+	if currentCoinEntry and currentCoinEntry.pos then
+		if lastMoveIssuedAt == 0 or (now - lastMoveIssuedAt) >= 1.0 then
+			lastMoveIssuedAt = now
+			pcall(function()
+				hum:MoveTo(currentCoinEntry.pos)
+			end)
+		end
+	end
+end
+
+-- ==================== FULL CLOSE ALL CLEANUP ====================
+local function closeAllSystem()
+	if isClosed then return end
+	isClosed = true
+
+	CONFIG.SpeedEnabled = false
+	CONFIG.AutoRunCoin = false
+	CONFIG.AutoJump = false
+	CONFIG.AutoAfk = false
+	currentCoinEntry = nil
+	cachedCoins = {}
+	lastMoveIssuedAt = 0
+
+	for _, conn in ipairs(connections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(connections)
+
+	pcall(function()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if hum then
+			hum.WalkSpeed = CONFIG.DefaultWalkSpeed
+			hum.Jump = false
+			if root then
+				hum:MoveTo(root.Position)
+			end
+		end
+	end)
+
+	pcall(function()
+		clickSound:Stop()
+		clickSound:Destroy()
+	end)
+
+	pcall(function()
+		if screenGui and screenGui.Parent then
+			screenGui:Destroy()
+		end
+	end)
+end
+
+-- ==================== MENU CONTROLS ====================
+makeToggle(1, "Speed (" .. tostring(CONFIG.SpeedValue) .. ")", CONFIG.SpeedEnabled, function(v)
+	CONFIG.SpeedEnabled = v
+	if not v then
+		pcall(function()
+			local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			if hum then hum.WalkSpeed = CONFIG.DefaultWalkSpeed end
+		end)
+	end
+	refreshStatusBanner()
+end, true)
+
+makeSpeedSelectorRow(2)
+
+makeToggle(3, "Smooth Coin Run (No Donate)", CONFIG.AutoRunCoin, function(v)
+	CONFIG.AutoRunCoin = v
+	currentCoinEntry = nil
+	lastMoveIssuedAt = 0
+	refreshStatusBanner()
+end, false)
+
+makeToggle(4, "Auto Jump", CONFIG.AutoJump, function(v)
+	CONFIG.AutoJump = v
+	lastJumpTime = 0
+end, false)
+
+makeToggle(5, "Auto AFK Guard", CONFIG.AutoAfk, function(v)
+	CONFIG.AutoAfk = v
+	refreshAfkTag()
+end, false)
+
+bindShortTap(minBtn, function()
+	isMinimized = not isMinimized
+	if isMinimized then
+		body.Visible = false
+		mainFrame.Size = UDim2.fromOffset(268, 36)
+		minBtn.Text = "+"
+	else
+		mainFrame.Size = UDim2.fromOffset(268, 368)
+		body.Visible = true
+		minBtn.Text = "-"
+	end
+end)
+
+bindShortTap(closeBtn, function()
+	closeAllSystem()
+end)
+
+-- ==================== ANTI-AFK & PING ====================
+local function getPingMs()
+	local ok, val = pcall(function()
+		local pingItem = Stats.Network.ServerStatsItem["Data Ping"]
+		return pingItem and pingItem:GetValue()
+	end)
+	if ok and type(val) == "number" then
+		return math.max(0, math.floor(val + 0.5))
+	end
+	return nil
+end
+
+trackConn(player.Idled:Connect(function()
+	if isClosed or not CONFIG.AutoAfk then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+end))
+
+trackConn(player.CharacterAdded:Connect(function(newChar)
+	if isClosed then return end
+	currentCoinEntry = nil
+	lastMoveIssuedAt = 0
+	lastStuckCheckPos = nil
+	task.defer(function()
+		local hum = newChar and newChar:FindFirstChildOfClass("Humanoid")
+		if hum and CONFIG.SpeedEnabled and not isClosed then
+			hum.WalkSpeed = CONFIG.SpeedValue
+		end
+	end)
+end))
+
+local lastPingUpdate = 0
+
+trackConn(RunService.Heartbeat:Connect(function()
+	if isClosed or not mainFrame.Parent then return end
+	screenGui.Enabled = true
+	mainFrame.Visible = true
+
+	local now = os.clock()
+	local elapsed = math.floor(now - startTime)
+	local h = math.floor(elapsed / 3600)
+	local m = math.floor((elapsed % 3600) / 60)
+	local s = elapsed % 60
+	timerLbl.Text = string.format("%02d:%02d:%02d", h, m, s)
+
+	if now - lastPingUpdate >= 0.75 then
+		lastPingUpdate = now
+		local ping = getPingMs()
+		if ping then
+			pingLbl.Text = "Ping: " .. tostring(ping) .. " ms"
+			if ping <= 90 then
+				pingLbl.TextColor3 = Color3.fromRGB(155, 245, 195)
+			elseif ping <= 180 then
+				pingLbl.TextColor3 = Color3.fromRGB(255, 225, 140)
+			else
+				pingLbl.TextColor3 = Color3.fromRGB(255, 140, 160)
+			end
+		else
+			pingLbl.Text = "Ping: N/A"
+		end
+	end
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+
+	if hum and root and hum.Health > 0 then
+		runAutoCoinAndJumpSmooth(now, hum, root)
+	end
+
+	if CONFIG.AutoAfk and (now - lastPulseTime) >= 25 then
+		lastPulseTime = now
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+end))
